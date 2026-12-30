@@ -1,0 +1,10 @@
+data/
+plots/
+ensmean/
+site/
+__pycache__/
+*.pyc
+*.grib2
+*.idx
+# The synthetic placeholder climatology is generated in CI; real files go in climatology/.
+climatology_synthetic/

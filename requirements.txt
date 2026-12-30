@@ -1,0 +1,13 @@
+numpy
+pandas
+xarray
+zarr
+dask
+netCDF4
+scipy
+requests
+eccodes
+eccodeslib
+matplotlib
+cartopy
+thermofeel

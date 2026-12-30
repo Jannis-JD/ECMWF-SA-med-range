@@ -1,0 +1,186 @@
+name: Daily medium-range maps
+
+# Downloads the ECMWF IFS 0.1 degree open-data forecast (deterministic + 50 ensemble
+# members) for Southern Africa, one job per variable group, makes the maps and publishes
+# them on GitHub Pages. No data is kept: the Zarr stores live only on the runners; the
+# plots stay as a run artifact (14 days) and on the Pages site (latest run).
+#
+# One-time setup: Settings > Pages > Build and deployment > Source: "GitHub Actions".
+
+on:
+  schedule:
+    - cron: "15 01 * * *"   # 01:15 UTC: yesterday's 00 UTC run is complete on the server
+  workflow_dispatch:
+    inputs:
+      date_str:
+        description: "ECMWF model date (YYYY-MM-DD). Blank = yesterday (UTC). Open data keeps only the last few days."
+        type: string
+        default: ""
+      groups:
+        description: "Comma-separated groups (precip,temp,wind10,utci,instab,msl,pl850,pl500,plupper). Blank = all."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-maps
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  DOWNLOAD_THREADS: "12"
+  SOURCES: "google,ecmwf,azure"
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      date: ${{ steps.d.outputs.date }}
+      groups: ${{ steps.d.outputs.groups }}
+    steps:
+      - id: d
+        env:
+          INPUT_DATE: ${{ inputs.date_str }}
+          INPUT_GROUPS: ${{ inputs.groups }}
+        run: |
+          if [ -n "$INPUT_DATE" ]; then d="$INPUT_DATE"; else d=$(date -u -d "1 day ago" +%Y-%m-%d); fi
+          all="precip,temp,wind10,utci,instab,msl,pl850,pl500,plupper"
+          g="${INPUT_GROUPS:-$all}"
+          json=$(echo "$g" | tr -d ' ' | jq -R -c 'split(",") | map(select(length > 0))')
+          echo "date=$d" >> "$GITHUB_OUTPUT"
+          echo "groups=$json" >> "$GITHUB_OUTPUT"
+          echo "ECMWF model date: $d, groups: $json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  download_plot:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.setup.outputs.groups) }}
+    env:
+      DATE_STR: ${{ needs.setup.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Coastlines and borders for cartopy, so every job doesn't fetch them again
+      - name: Cache Natural Earth
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cartopy
+          key: natural-earth-v1
+
+      # Until the real 0.4 degree climatology is committed under climatology/, a synthetic
+      # placeholder is generated for the date (real files are kept; see README).
+      - name: Climatology
+        run: python make_synthetic_climatology.py --date "$DATE_STR"
+
+      - name: Download ${{ matrix.group }}
+        run: |
+          python download.py --group "${{ matrix.group }}" --date "$DATE_STR"
+          du -sh data/"$DATE_STR"/*.zarr | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Plot ${{ matrix.group }}
+        run: python plot_group.py --group "${{ matrix.group }}" --date "$DATE_STR"
+
+      - name: Upload plots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: plots-${{ matrix.group }}
+          path: |
+            plots/${{ matrix.group }}/
+            plots/manifest_${{ matrix.group }}.json
+          if-no-files-found: ignore
+          retention-days: 2
+
+      - name: Upload ensemble means
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ensmean-${{ matrix.group }}
+          path: ensmean/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  combine:
+    needs: [setup, download_plot]
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DATE_STR: ${{ needs.setup.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cartopy
+          key: natural-earth-v1
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plots-*
+          path: plots
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ensmean-*
+          path: ensmean
+          merge-multiple: true
+
+      - name: Climatology
+        run: python make_synthetic_climatology.py --date "$DATE_STR"
+
+      - name: Combined maps
+        run: python plot_combined.py || echo "::warning::combined maps failed"
+
+      - name: Build site
+        run: |
+          python build_site.py --plots plots --site site
+          echo "$(find site -name '*.png' | wc -l) plots on the site" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload all plots
+        uses: actions/upload-artifact@v4
+        with:
+          name: maps-${{ env.DATE_STR }}
+          path: site/
+          retention-days: 14
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/
+
+  deploy:
+    needs: combine
+    if: ${{ !cancelled() && needs.combine.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
