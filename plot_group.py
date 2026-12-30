@@ -117,7 +117,7 @@ class Plotter:
                       products.probability(self.ds[var], thr, above=above), levels=P,
                       cmap=cmap or ("YlGnBu" if var == "tp_daily" else ("YlOrRd" if above else "Blues")), units="%")
 
-    def efi_sot(self, var, section, upper=True, sot_min_spread=0.0):
+    def efi_sot(self, var, section, upper=True):
         c = self.clim(var)
         if c is None:
             return
@@ -126,10 +126,12 @@ class Plotter:
         self.save(f"{var}_efi", section, f"{STYLE[var][0]}: Extreme Forecast Index (EFI)",
                   products.efi(da, quant), levels=EFI_LEVELS, cmap="RdBu_r" if var != "tp_daily" else "BrBG",
                   units="EFI", synthetic=synthetic,
-                  note="EFI: -1/+1 = all members below/above the climate range.")
+                  note="EFI: -1/+1 = all members below/above the climate range."
+                       + (" Negative EFI for daily precipitation is not meaningful (ECMWF): the climate's "
+                          "low quantiles are 0 mm." if var == "tp_daily" else ""))
         word = "upper" if upper else "lower"
         self.save(f"{var}_sot_{word}", section, f"{STYLE[var][0]}: Shift of Tails ({word} tail)",
-                  products.sot(da, quant, upper=upper, sot_min_spread=sot_min_spread), levels=SOT_LEVELS,
+                  products.sot(da, quant, upper=upper), levels=SOT_LEVELS,
                   cmap="plasma_r" if upper else "cool", units="SOT", extend="max", synthetic=synthetic,
                   note="SOT > 0: at least 10% of the members beyond the climate 99th (1st) percentile. "
                        "Values below 0 are left white.")
@@ -213,7 +215,7 @@ def run(group, ds, out_dir, init, ens_dir):
         pl.anomaly("tp_daily", "A")
         pl.percentiles("tp_daily", "A", config.PERCENTILES_UPPER)
         pl.thresholds("tp_daily", "A", T["tp_daily"])
-        pl.efi_sot("tp_daily", "A", upper=True, sot_min_spread=0.5)
+        pl.efi_sot("tp_daily", "A", upper=True)
         pl.write_ensmean(["tp_daily"], ens_dir)
     elif group == "temp":
         for var in ("t2m_mean", "tmax", "tmin"):
